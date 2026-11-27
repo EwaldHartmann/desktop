@@ -89,6 +89,13 @@ impl ksni::Tray for Tray {
             }
             .into(),
             StandardItem {
+                label: "Price search…".into(),
+                icon_name: "view-refresh".into(),
+                activate: Box::new(|_: &mut Self| send_event(Event::OpenNinja)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
                 label: "Settings…".into(),
                 icon_name: "configure".into(),
                 activate: Box::new(|_: &mut Self| send_event(Event::OpenSettings)),

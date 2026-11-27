@@ -77,6 +77,7 @@ all use the desktop's native mechanisms.
   on or off under *Settings â†’ Game* while Path of Exile is selected.
 - **Manual check.** Paste item text into a native window (click the tray icon) and check it
   without a hotkey, e.g. items from a friend or a forum post.
+- **Price search.** A floating window (hotkey or tray) searches poe.ninja for a currency, fragment or other stackable by name and shows the price and 7-day trend. Pin items to keep them listed with a refresh button.
 - **Native settings** in a KDE-style window, stored as TOML.
 
 <p align="center">
@@ -208,6 +209,7 @@ works on maps either way.
 | Switch between PoE 1 and PoE 2 | unassigned |
 | Open settings | unassigned |
 | Open manual price check | unassigned |
+| Open price search | unassigned |
 | Hide overlay | unassigned |
 | Open hovered item on poedb or the wiki | unassigned |
 
@@ -229,7 +231,7 @@ bind = CTRL, D, global, dev.lootingglass.LootingGlass:price-check
 bind = , F7, global, dev.lootingglass.LootingGlass:toggle-game     # optional
 ```
 
-The shortcut ids are `price-check`, `toggle-game`, `settings`, `manual-check`, `hide-overlay` and `item-info`. If a bind does
+The shortcut ids are `price-check`, `toggle-game`, `settings`, `manual-check`, `hide-overlay`, `item-info` and `ninja-search`. If a bind does
 nothing, run `hyprctl globalshortcuts` to see the exact names your portal registered.
 Copying and refocusing go through `hyprctl`, so no permission dialog appears.
 
@@ -270,6 +272,9 @@ pinned = false           # true = stay open when clicking the game (close with â
 [links]
 site = "poedb"           # item info opens "poedb" (poedb.tw / poe2db.tw) or "wiki" (poewiki.net / poe2wiki.net)
 
+[ninja]
+pins = ["Divine Orb"]    # pinned poe.ninja items; re-fetched live on refresh
+
 [updates]
 check = true             # look for a new release on GitHub at start-up and once a day
 
@@ -280,6 +285,7 @@ manual_check = ""
 settings = ""
 hide_overlay = ""
 item_info = ""
+ninja_search = ""
 ```
 
 ### Updates

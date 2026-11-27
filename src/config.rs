@@ -120,6 +120,7 @@ pub struct Config {
     pub game: Game,
     pub poe1: GameConfig,
     pub poe2: GameConfig,
+    pub ninja: NinjaConfig,
     pub trade: TradeConfig,
     pub overlay: OverlayConfig,
     pub updates: UpdatesConfig,
@@ -144,6 +145,7 @@ pub struct ShortcutsConfig {
     pub settings: String,
     pub hide_overlay: String,
     pub item_info: String,
+    pub ninja_search: String,
 }
 
 #[cfg(windows)]
@@ -156,6 +158,7 @@ impl Default for ShortcutsConfig {
             settings: String::new(),
             hide_overlay: String::new(),
             item_info: String::new(),
+            ninja_search: String::new(),
         }
     }
 }
@@ -185,6 +188,32 @@ impl Default for TradeConfig {
 pub struct LinksConfig {
     /// Where "open item info" (hotkey and overlay button) goes: "poedb" (default) or "wiki".
     pub site: crate::links::InfoSite,
+}
+
+/// Pinned poe.ninja search items: names only, re-fetched live.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NinjaConfig {
+    pub pins: Vec<String>,
+}
+
+impl NinjaConfig {
+    pub fn has(&self, name: &str) -> bool {
+        self.pins.iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+    }
+    /// Add a pin (idempotent). Returns true if it was newly added.
+    pub fn add(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.has(name) { return false; }
+        self.pins.push(name.to_string());
+        true
+    }
+    /// Remove a pin by name. Returns true if something was removed.
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.pins.len();
+        self.pins.retain(|n| !n.eq_ignore_ascii_case(name.trim()));
+        self.pins.len() != before
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +252,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             game: Game::Poe1,
+            ninja: NinjaConfig::default(),
             poe1: GameConfig::default(),
             poe2: GameConfig::default(),
             trade: TradeConfig::default(),
@@ -362,6 +392,22 @@ mod tests {
         let back: Config = toml::from_str(&toml::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.game, Game::Poe2);
         assert_eq!(back.trade.max_results, 7);
+    }
+
+    #[test]
+    fn ninja_pins_dedupe_and_remove_case_insensitively() {
+        let mut pins = NinjaConfig::default();
+        assert!(pins.add("Divine Orb"));
+        assert!(!pins.add(" divine orb "));
+        assert!(!pins.add("DIVINE ORB"));
+        assert!(!pins.add(""));
+        assert!(pins.add("exalted orb"));
+        assert_eq!(pins.pins, vec!["Divine Orb", "exalted orb"]);
+        assert!(pins.has("divine orb"));
+        assert!(pins.remove(" divine Orb "));
+        assert!(!pins.has("Divine Orb"));
+        assert!(!pins.remove("Divine Orb"));
+        assert!(pins.has("exalted orb"));
     }
 
     #[test]

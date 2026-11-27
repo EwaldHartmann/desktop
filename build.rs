@@ -11,6 +11,7 @@ fn main() {
             "qml/AccentTint.qml",
             "qml/LgCheckBox.qml",
             "qml/KdeLook.qml",
+            "qml/NinjaSearch.qml",
         ]),
     )
     .files(["src/bridge.rs"])

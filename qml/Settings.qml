@@ -26,6 +26,7 @@ ApplicationWindow {
         ["settings", "Open settings:"],
         ["hide_overlay", "Hide overlay:"],
         ["item_info", "Item info:"],
+        ["ninja_search", "Price search:"],
     ]
     readonly property var infoSites: ["poedb", "wiki"]
 

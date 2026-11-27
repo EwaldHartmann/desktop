@@ -119,10 +119,8 @@ pub async fn per_divine(game: Game, league: &str, cur: &str, ua: &str) -> Option
     table(game, league, ua).await.get("divine orb")?.values.get(cur).copied()
 }
 
-/// e.g. ("≈ 1.20 divine · 257 chaos", "▲ 5% (7d) · stack of 12: 3.1 divine"); None if unknown.
-pub async fn lookup(game: Game, league: &str, name: &str, stack: Option<u32>, ua: &str) -> Option<(String, String)> {
-    let t = table(game, league, ua).await;
-    let p = t.get(&name.to_lowercase())?;
+/// Format a price row into (main, detail): e.g. ("≈ 1.20 divine · 257 chaos", "▲ 5% (7d) · stack of 12: 3.1 divine").
+fn format_price(game: Game, p: &Price, stack: Option<u32>) -> Option<(String, String)> {
     let small = if game == Game::Poe2 && p.values.contains_key("exalted") { "exalted" } else { "chaos" };
     let show = |mult: f64| -> Option<String> {
         let s = p.values.get(small)? * mult;
@@ -139,6 +137,51 @@ pub async fn lookup(game: Game, league: &str, name: &str, stack: Option<u32>, ua
     }
     Some((main, detail))
 }
+
+/// e.g. ("≈ 1.20 divine · 257 chaos", "▲ 5% (7d) · stack of 12: 3.1 divine"); None if unknown.
+pub async fn lookup(game: Game, league: &str, name: &str, stack: Option<u32>, ua: &str) -> Option<(String, String)> {
+    let t = table(game, league, ua).await;
+    let p = t.get(&name.to_lowercase())?;
+    format_price(game, p, stack)
+}
+
+/// Search the price table for items whose name contains `query` (case-insensitive).
+/// Returns up to `limit` matches as (name, main, detail), best first: exact > prefix > substring.
+pub async fn search(game: Game, league: &str, query: &str, limit: usize, ua: &str) -> Vec<(String, String, String)> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() { return Vec::new(); }
+    let t = table(game, league, ua).await;
+    let mut matches: Vec<(&str, usize)> = t
+        .keys()
+        .filter_map(|name| {
+            if name == &q { Some((name.as_str(), 0)) }
+            else if name.starts_with(&q) { Some((name.as_str(), 1)) }
+            else if name.contains(&q) { Some((name.as_str(), 2)) }
+            else { None }
+        })
+        .collect();
+    matches.sort_by(|(a, ra), (b, rb)| ra.cmp(rb).then(a.len().cmp(&b.len())));
+    matches
+        .into_iter()
+        .take(limit)
+        .filter_map(|(name, _)| {
+            let (main, detail) = format_price(game, &t[name], None)?;
+            Some((title_like(name), main, detail))
+        })
+        .collect()
+}
+
+/// Title-case a lowercase item name for display ("divine orb" -> "Divine Orb").
+fn title_like(name: &str) -> String {
+    name.split_whitespace().map(|w| {
+        let mut c = w.chars();
+        match c.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+            None => String::new(),
+        }
+    }).collect::<Vec<_>>().join(" ")
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -172,5 +215,31 @@ mod tests {
     #[test]
     fn unknown_item_has_no_price() {
         assert!(block(lookup(Game::Poe1, "Standard", "Mirror of Kalandra", None, "test")).is_none());
+    }
+
+    #[test]
+    fn search_matches_substrings_in_order() {
+        let hits = block(search(Game::Poe1, "Standard", "orb", 10, "test"));
+        let names: Vec<&str> = hits.iter().map(|h| h.0.as_str()).collect();
+        assert!(names.iter().all(|n| n.to_lowercase().contains("orb")));
+        // Ranking is exact > prefix > substring; exactness depends on the mock table, so only
+        // check ordering in tiers here.
+        let ranks: Vec<usize> = hits.iter().map(|h| {
+            let n = h.0.to_lowercase();
+            if n == "orb" { 0 } else if n.starts_with("orb") { 1 } else { 2 }
+        }).collect();
+        let mut sorted = ranks.clone();
+        sorted.sort();
+        assert_eq!(ranks, sorted, "results must be in best-match-first order");
+        assert!(block(search(Game::Poe1, "Standard", "orb", 2, "test")).len() <= 2);
+        assert!(block(search(Game::Poe1, "Standard", "", 10, "test")).is_empty());
+        assert!(block(search(Game::Poe2, "Standard", "nothing", 10, "test")).is_empty());
+    }
+
+    #[test]
+    fn title_like_caps_words() {
+        assert_eq!(title_like("divine orb"), "Divine Orb");
+        assert_eq!(title_like("exalted orb / exalted orb"), "Exalted Orb / Exalted Orb");
+        assert_eq!(title_like(""), "");
     }
 }

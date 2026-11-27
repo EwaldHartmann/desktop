@@ -26,6 +26,7 @@ pub const SHORTCUT_DEFS: &[(&str, &str, Option<&str>)] = &[
     ("manual-check", "Open manual price check", None),
     ("settings", "Open Looting Glass settings", None),
     ("hide-overlay", "Hide price overlay", None),
+    ("ninja-search", "Open poe.ninja search", None),
 ];
 
 const KEY_LEFTCTRL: i32 = 29;
@@ -84,6 +85,7 @@ pub async fn run_shortcuts(tx: async_channel::Sender<Event>) -> Result<()> {
             "settings" => Event::OpenSettings,
             "manual-check" => Event::OpenManual,
             "hide-overlay" => Event::HideOverlay,
+            "ninja-search" => Event::OpenNinja,
             "item-info" => Event::OpenItemInfo,
             _ => continue,
         };

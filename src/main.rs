@@ -36,6 +36,8 @@ pub enum Event {
     /// Tray "Check for updates…": About page plus a check.
     CheckUpdates,
     OpenManual,
+    /// Open the poe.ninja search window (hotkey / window).
+    OpenNinja,
     /// Price check pasted item text (manual check window).
     CheckText(String),
     HideOverlay,
@@ -186,6 +188,7 @@ async fn handle(ev: Event) {
             }
         }
         Event::OpenManual => ui(|b| b.open_manual()),
+        Event::OpenNinja => ui(|b| b.open_ninja()),
         Event::CheckText(text) => check_text(text).await,
         Event::HideOverlay => {
             ui(|b| b.set_overlay_visible(false));

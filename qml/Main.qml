@@ -814,6 +814,11 @@ Window {
         transientParent: null
     }
 
+    NinjaSearch {
+        id: ninjaSearch
+        transientParent: null
+    }
+
     // Dev aid (LOOTINGGLASS_SNAPSHOT): render the overlay, then the settings window, to PNGs with
     // transparency — no desktop behind them.
     Timer {
@@ -849,6 +854,11 @@ Window {
             manual.show()
             manual.raise()
             manual.requestActivate()
+        }
+        function onOpenNinja() {
+            ninjaSearch.show()
+            ninjaSearch.raise()
+            ninjaSearch.requestActivate()
         }
         function onOpenSettings() { settings.bringToFront() }
         function onOpenAbout() { settings.showAbout() }

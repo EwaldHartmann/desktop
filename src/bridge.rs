@@ -53,6 +53,10 @@ pub mod qobject {
         #[qproperty(bool, update_busy)]
         #[qproperty(bool, update_ready)]
         #[qproperty(QString, last_checked)]
+        /// poe.ninja search result, JSON (`{query, results: [{name, display, detail, pinned}], error}`); empty when none.
+        #[qproperty(QString, ninja_search)]
+        /// Pinned poe.ninja items as JSON (`[{name, display, detail, error}]`).
+        #[qproperty(QString, ninja_pinned)]
         type Backend = super::BackendRust;
 
         #[qinvokable]
@@ -82,6 +86,17 @@ pub mod qobject {
         #[qinvokable]
         fn check_text(self: &Backend, text: &QString) -> QString;
         #[qinvokable]
+        fn search_ninja(self: &Backend, query: &QString);
+        #[qinvokable]
+        fn pin_item(self: &Backend, name: &QString);
+        #[qinvokable]
+        fn unpin_item(self: &Backend, name: &QString);
+        #[qinvokable]
+        fn refresh_pinned(self: &Backend);
+        #[qinvokable]
+        fn refresh_pin(self: &Backend, name: &QString);
+
+        #[qinvokable]
         fn mark_map_mod(self: &Backend, mod_template: &QString, level: &QString);
 
         #[qinvokable]
@@ -101,6 +116,8 @@ pub mod qobject {
         fn open_about(self: Pin<&mut Backend>);
         #[qsignal]
         fn open_manual(self: Pin<&mut Backend>);
+        #[qsignal]
+        fn open_ninja(self: Pin<&mut Backend>);
         /// Open a link in the default browser (hotkey actions; QML calls Qt.openUrlExternally).
         #[qsignal]
         fn open_url(self: Pin<&mut Backend>, url: QString);
@@ -111,6 +128,7 @@ pub mod qobject {
 }
 
 use crate::config::{Config, Game};
+use crate::ninja;
 use crate::{Event, config, rt, send_event};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -162,6 +180,10 @@ pub struct BackendRust {
     update_busy: bool,
     update_ready: bool,
     last_checked: QString,
+    /// poe.ninja search result JSON (`{query, results: [{name, display, detail, pinned}], error}`).
+    ninja_search: QString,
+    /// Pinned poe.ninja items JSON (`[{name, display, detail, error}]`).
+    ninja_pinned: QString,
 }
 
 type UiFn = Box<dyn FnOnce(Pin<&mut qobject::Backend>) + Send>;
@@ -177,6 +199,49 @@ pub fn ui(f: impl FnOnce(Pin<&mut qobject::Backend>) + Send + 'static) {
 
 pub fn q(s: impl AsRef<str>) -> QString {
     QString::from(s.as_ref())
+}
+
+/// poe.ninja: one pinned item as a JSON row `{name, display, detail, error}`.
+async fn ninja_pin_result(name: &str) -> serde_json::Value {
+    let cfg = config();
+    match ninja::lookup(cfg.game, cfg.league(), name, None, &cfg.user_agent()).await {
+        Some((display, detail)) => serde_json::json!({
+            "name": name, "display": display, "detail": detail, "error": ""
+        }),
+        None => serde_json::json!({
+            "name": name, "display": "", "detail": "",
+            "error": format!("Not found on poe.ninja as \u{201c}{name}\u{201d}")
+        }),
+    }
+}
+
+/// poe.ninja: one search result as JSON `{query, results, error}`; each result is
+/// `{name, display, detail, pinned}`.
+async fn ninja_search_result(query: &str) -> serde_json::Value {
+    let cfg = config();
+    let rows = ninja::search(cfg.game, cfg.league(), query, 8, &cfg.user_agent()).await;
+    let mut results = Vec::with_capacity(rows.len());
+    for (name, display, detail) in rows {
+        results.push(serde_json::json!({
+            "name": name, "display": display, "detail": detail,
+            "pinned": cfg.ninja.has(&name),
+        }));
+    }
+    let error = if results.is_empty() {
+        format!("Nothing found on poe.ninja as \u{201c}{query}\u{201d}")
+    } else { String::new() };
+    serde_json::json!({ "query": query, "results": results, "error": error })
+}
+
+/// Re-fetch every pinned item and push the list to QML.
+async fn refresh_pinned_list() {
+    let pins = config().ninja.pins.clone();
+    let mut list = Vec::with_capacity(pins.len());
+    for name in pins {
+        list.push(ninja_pin_result(&name).await);
+    }
+    let json = q(serde_json::Value::Array(list).to_string());
+    ui(move |b| b.set_ninja_pinned(json));
 }
 
 /// Push config-derived values (game label, overlay geometry) to QML.
@@ -315,6 +380,52 @@ impl qobject::Backend {
         if let Err(e) = c.save() {
             log::error!("saving config: {e}");
         }
+    }
+
+    /// poe.ninja search: look up `query` (e.g. "divine orb") and show currency + price.
+    fn search_ninja(&self, query: &QString) {
+        let query = query.to_string().trim().to_string();
+        if query.is_empty() { return; }
+        rt().spawn(async move {
+            let val = ninja_search_result(&query).await;
+            let json = q(val.to_string());
+            ui(move |b| b.set_ninja_search(json));
+        });
+    }
+
+    /// Pin an item name: persist to config, then re-fetch all pinned items.
+    fn pin_item(&self, name: &QString) {
+        let name = name.to_string().trim().to_string();
+        if name.is_empty() { return; }
+        {
+            let mut c = crate::CONFIG.lock().unwrap();
+            c.ninja.add(&name);
+            if let Err(e) = c.save() { log::error!("saving config: {e}"); }
+        }
+        self.refresh_pinned();
+    }
+
+    /// Unpin an item.
+    fn unpin_item(&self, name: &QString) {
+        let name = name.to_string().trim().to_string();
+        if name.is_empty() { return; }
+        {
+            let mut c = crate::CONFIG.lock().unwrap();
+            c.ninja.remove(&name);
+            if let Err(e) = c.save() { log::error!("saving config: {e}"); }
+        }
+        self.refresh_pinned();
+    }
+
+    /// Re-fetch every pinned item (currency + price + 7-day change).
+    fn refresh_pinned(&self) {
+        rt().spawn(refresh_pinned_list());
+    }
+
+    /// Re-fetch one pinned item, then refresh the whole list.
+    fn refresh_pin(&self, name: &QString) {
+        let _ = name;
+        self.refresh_pinned();
     }
 
     /// Manual check: validate pasted text, then price check it like a hotkey copy.

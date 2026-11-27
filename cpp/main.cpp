@@ -86,6 +86,56 @@ static void useFusion()
         QQuickStyle::setStyle(QStringLiteral("Fusion"));
 }
 
+#ifdef LOOTINGGLASS_LAYER_SHELL
+// Turn a window into a Wayland layer-shell overlay surface: anchors top + left/right,
+// margins and side come from QML-declared properties, always on top.
+// This must happen before the platform window exists, otherwise it becomes a normal
+// decorated toplevel.
+static void makeLayerShellSurface(QWindow *w, const QString &scope)
+{
+    if (w->handle())
+        w->destroy();
+    auto *ls = LayerShellQt::Window::get(w);
+    ls->setScope(scope);
+    ls->setLayer(LayerShellQt::Window::LayerOverlay);
+    ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
+    ls->setActivateOnShow(true);
+    // Open on the active screen (the game's screen when the hotkey is pressed).
+    // The surface is recreated on every show, so this is re-evaluated each time.
+    ls->setWantsToBeOnActiveScreen(true);
+    // Anchors and margins come from config (QML properties); reapply on every show.
+    auto apply = [w, ls] {
+        const int top = w->property("marginTop").toInt();
+        const int side = w->property("marginSide").toInt();
+        const bool left = w->property("side").toInt() == 0;
+        const LayerShellQt::Window::Anchors anchors(
+            LayerShellQt::Window::AnchorTop
+            | (left ? LayerShellQt::Window::AnchorLeft : LayerShellQt::Window::AnchorRight));
+        const QMargins margins(side, top, side, side);
+        if (ls->anchors() != anchors)
+            ls->setAnchors(anchors);
+        if (ls->margins() != margins)
+            ls->setMargins(margins);
+    };
+    apply();
+    QObject::connect(w, &QWindow::visibleChanged, w, apply);
+    // QML-declared properties can't be connected to a lambda from here, so poll cheaply
+    // while visible to pick up drag-to-move / side changes.
+    auto *timer = new QTimer(w);
+    timer->setInterval(16);
+    QObject::connect(timer, &QTimer::timeout, w, [w, ls, apply] {
+        if (!w->isVisible())
+            return;
+        const QMargins before = ls->margins();
+        const auto anchorsBefore = ls->anchors();
+        apply();
+        if (ls->margins() != before || ls->anchors() != anchorsBefore)
+            w->requestUpdate();
+    });
+    timer->start();
+}
+#endif
+
 extern "C" int lootingglass_qt_main()
 {
     static int argc = 1;
@@ -137,49 +187,15 @@ extern "C" int lootingglass_qt_main()
         return 1;
 
 #ifdef LOOTINGGLASS_LAYER_SHELL
-    // Turn the overlay into a layer-shell surface. This must happen before the platform
-    // window exists, otherwise it becomes a normal decorated toplevel.
-    if (auto *w = qobject_cast<QWindow *>(engine.rootObjects().first())) {
-        if (w->handle())
-            w->destroy();
-        auto *ls = LayerShellQt::Window::get(w);
-        ls->setScope(QStringLiteral("lootingglass-overlay"));
-        ls->setLayer(LayerShellQt::Window::LayerOverlay);
-        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
-        ls->setActivateOnShow(true);
-        // Open on the active screen (the game's screen when the hotkey is pressed).
-        // The surface is recreated on every show, so this is re-evaluated each time.
-        ls->setWantsToBeOnActiveScreen(true);
-        // Anchors and margins come from config (QML properties); reapply on every show.
-        auto apply = [w, ls] {
-            const int top = w->property("marginTop").toInt();
-            const int side = w->property("marginSide").toInt();
-            const bool left = w->property("side").toInt() == 0;
-            const LayerShellQt::Window::Anchors anchors(
-                LayerShellQt::Window::AnchorTop
-                | (left ? LayerShellQt::Window::AnchorLeft : LayerShellQt::Window::AnchorRight));
-            const QMargins margins(side, top, side, side);
-            if (ls->anchors() != anchors)
-                ls->setAnchors(anchors);
-            if (ls->margins() != margins)
-                ls->setMargins(margins);
-        };
-        apply();
-        QObject::connect(w, &QWindow::visibleChanged, w, apply);
-        // QML-declared properties can't be connected to a lambda from here, so poll cheaply
-        // while visible to pick up drag-to-move / side changes.
-        auto *timer = new QTimer(w);
-        timer->setInterval(16);
-        QObject::connect(timer, &QTimer::timeout, w, [w, ls, apply] {
-            if (!w->isVisible())
-                return;
-            const QMargins before = ls->margins();
-            const auto anchorsBefore = ls->anchors();
-            apply();
-            if (ls->margins() != before || ls->anchors() != anchorsBefore)
-                w->requestUpdate();
-        });
-        timer->start();
+    // Turn the overlay into a layer-shell surface.
+    if (auto *w = qobject_cast<QWindow *>(engine.rootObjects().first()))
+        makeLayerShellSurface(w, QStringLiteral("lootingglass-overlay"));
+    // Same treatment for the poe.ninja search window: it surfaces ingame next to the
+    // price-check overlay instead of as a floating window. (Hidden at startup, so the
+    // native window only exists once it is shown.)
+    if (auto *root = engine.rootObjects().first()) {
+        if (auto *ninja = root->findChild<QWindow *>(QStringLiteral("ninjaSearch")))
+            makeLayerShellSurface(ninja, QStringLiteral("lootingglass-ninja"));
     }
 #else
     // Other platforms: frameless always-on-top tool window, placed like the layer-shell
