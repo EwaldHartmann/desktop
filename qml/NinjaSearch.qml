@@ -19,7 +19,7 @@ ApplicationWindow {
     property int marginTop: Backend.marginTop
     property int marginSide: Backend.marginSide
     property int side: Backend.side
-    KdeLook { target: win.palette }
+    AppTheme { target: win.palette }
 
     property var searchData: ({ query: "", results: [], error: "" })
     property var pinnedData: []

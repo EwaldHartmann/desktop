@@ -258,9 +258,8 @@ pub async fn run() {
     loop {
         let checked = if crate::config().updates.check { Some(check().await) } else { None };
         if let Some(Checked::Available(v)) = &checked
-            && announced.as_ref() != Some(v)
+            && should_announce(v, announced.as_deref(), crate::config().updates.check)
         {
-            // Once per version, not every day.
             crate::platform::notify(
                 &format!("Looting Glass {v} is available"),
                 "Click to see what's new and install it.",
@@ -271,6 +270,13 @@ pub async fn run() {
         }
         tokio::time::sleep(next_check(checked.as_ref())).await;
     }
+}
+
+/// Whether the background check notifies about `found`, the newer version it just found, given
+/// the version it last notified about this run. Once per version, not every day; and not when
+/// checks were turned off in Settings while this one was running.
+fn should_announce(found: &str, announced: Option<&str>, checks_on: bool) -> bool {
+    checks_on && announced != Some(found)
 }
 
 /// When to check again: daily, but soon while a new release's downloads are still being
@@ -408,17 +414,23 @@ async fn try_install() -> Result<()> {
     Ok(())
 }
 
-/// Start the freshly installed copy and exit. The new process waits for this one's
-/// single-instance lock (`LOOTINGGLASS_RESTARTED`).
+/// Start the freshly installed copy and exit.
 pub fn restart() {
     let exe = match Install::detect() {
         Install::LinuxUser => dirs::home_dir().map(|h| h.join(".local/bin/lootingglass")),
         _ => EXE.clone(),
     };
     let Some(exe) = exe else { return };
-    match command(&exe).env("LOOTINGGLASS_RESTARTED", "1").spawn() {
+    let e = relaunch(&exe);
+    status(format!("Restart failed: {e}. Start Looting Glass again yourself."), false);
+}
+
+/// Starts `exe` and exits; returns only with the reason it couldn't be started. The new process
+/// waits for this one's single-instance lock (`LOOTINGGLASS_RESTARTED`).
+pub fn relaunch(exe: &std::path::Path) -> std::io::Error {
+    match command(exe).env("LOOTINGGLASS_RESTARTED", "1").spawn() {
         Ok(_) => std::process::exit(0),
-        Err(e) => status(format!("Restart failed: {e}. Start Looting Glass again yourself."), false),
+        Err(e) => e,
     }
 }
 
@@ -612,6 +624,14 @@ mod tests {
         assert_eq!(next_check(Some(&Checked::UpToDate)), Duration::from_secs(86400));
         assert_eq!(next_check(Some(&Checked::Failed("offline".into()))), Duration::from_secs(86400));
         assert_eq!(next_check(None), Duration::from_secs(86400), "checks turned off");
+    }
+
+    #[test]
+    fn announces_each_new_version_once() {
+        assert!(should_announce("0.9.4", None, true), "first find this run");
+        assert!(!should_announce("0.9.4", Some("0.9.4"), true), "the next day's check");
+        assert!(should_announce("0.9.5", Some("0.9.4"), true), "a newer one since");
+        assert!(!should_announce("0.9.4", None, false), "checks turned off meanwhile");
     }
 
     #[test]

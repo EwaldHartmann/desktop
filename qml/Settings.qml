@@ -15,7 +15,7 @@ ApplicationWindow {
     visible: false
 
     property var cfg: ({})
-    KdeLook { target: win.palette }
+    AppTheme { id: theme; target: win.palette }
     readonly property var statuses: ["online", "any", "securable"]
     // Only present in the config on platforms where Looting Glass registers hotkeys itself (Windows).
     readonly property bool ownShortcuts: cfg.shortcuts !== undefined
@@ -55,6 +55,7 @@ ApplicationWindow {
         top_.value = cfg.overlay.margin_top
         sideMargin.value = cfg.overlay.margin_side
         maxHeight.value = cfg.overlay.max_height
+        appearancePage.load(cfg.appearance)
         contact.text = cfg.contact
         checkUpdates.checked = cfg.updates.check
         if (ownShortcuts)
@@ -94,6 +95,12 @@ ApplicationWindow {
     }
 
     function save() {
+        // An unreadable theme code would be saved and then quietly shown as Looting Glass.
+        if (appearancePage.error !== "") {
+            nav.currentIndex = visibleCategories.findIndex(cat => cat.name === "Appearance")
+            saveStatus.text = "Not saved: the theme code isn't valid."
+            return false
+        }
         const c = cfg
         c.game = game.currentIndex === 1 ? "poe2" : "poe1"
         c.poe1.league = league1.editText.trim() || "Standard"
@@ -109,6 +116,7 @@ ApplicationWindow {
         c.overlay.margin_top = top_.value
         c.overlay.margin_side = sideMargin.value
         c.overlay.max_height = maxHeight.value
+        c.appearance = appearancePage.appearance()
         c.contact = contact.text
         c.updates.check = checkUpdates.checked
         if (ownShortcuts)
@@ -119,6 +127,7 @@ ApplicationWindow {
         pendingShortcuts = {}
         const err = Backend.saveConfig(JSON.stringify(c))
         saveStatus.text = err === "" ? "Saved." : "Error: " + err
+        return err === ""
     }
 
     onVisibleChanged: {
@@ -215,7 +224,7 @@ ApplicationWindow {
     }
 
     // Page background as a real item so it can be captured (LOOTINGGLASS_SNAPSHOT):
-    // saves the Game and Trade tabs as settings-game.png / settings-trade.png in `dir`.
+    // saves the pages in `shots` as settings-<page>.png in `dir`.
     function snapshot(dir) {
         win.width = 760
         win.height = 440
@@ -228,7 +237,10 @@ ApplicationWindow {
         id: snapTimer
         property string dir
         property int step: 0
-        readonly property var shots: [["settings-game.png", 0], ["settings-trade.png", 1], ["settings-about.png", win.visibleCategories.length - 1]]
+        readonly property var shots: [["settings-game.png", 0], ["settings-trade.png", 1],
+            ["settings-appearance.png", win.visibleCategories.findIndex(c => c.name === "Appearance")],
+            ["settings-shortcuts.png", win.visibleCategories.findIndex(c => c.name === "Shortcuts")],
+            ["settings-about.png", win.visibleCategories.length - 1]]
         interval: 800
         onTriggered: page.grabToImage(r => {
             r.saveToFile(dir + "/" + shots[step][0])
@@ -246,6 +258,7 @@ ApplicationWindow {
         { name: "Game", icon: "nav-game" },
         { name: "Trade", icon: "nav-trade" },
         { name: "Overlay", icon: "nav-overlay" },
+        { name: "Appearance", icon: "nav-appearance" },
         { name: "Shortcuts", icon: "nav-shortcuts" },
         { name: "Maps", icon: "nav-maps" },
         { name: "About", icon: "nav-about" },
@@ -306,6 +319,7 @@ ApplicationWindow {
                             leftInset: -8
                             background: AccentTint {
                                 accent: win.palette.highlight
+                                bar: theme.selectionBar
                                 active: navItem.ListView.isCurrentItem
                                 hovered: navItem.hovered
                             }
@@ -403,19 +417,50 @@ ApplicationWindow {
                         Item {}
                         Label {
                             text: "Tip: drag the ⠿ handle to move the overlay and its free edges to resize it."
-                            opacity: 0.7
+                            color: theme.secondaryText
                             wrapMode: Text.Wrap
                             Layout.preferredWidth: 300
                         }
                     }
 
-                    // Linux: shortcuts live in the desktop (portal); show them with a button to edit.
-                    Item {
+                    AppearancePage {
+                        id: appearancePage
+                        appTheme: theme
+                        onSaveAndRestart: if (win.save()) restartError = Backend.relaunch()
+                    }
+
+                    // How Looting Glass works with this desktop, then its shortcuts.
+                    ColumnLayout {
+                        id: scPage
+                        spacing: 4
+                        readonly property var desktop: {
+                            try { return Backend.desktopInfo ? JSON.parse(Backend.desktopInfo) : null } catch (e) { return null }
+                        }
+                        readonly property var sc: {
+                            try { return Backend.shortcuts ? JSON.parse(Backend.shortcuts) : null } catch (e) { return null }
+                        }
+                        readonly property var rows: sc ? sc.rows : []
+                        readonly property bool editableHere: sc ? sc.editable_here : false
+                        readonly property var bindHelp: sc ? sc.bind_help : ({ text: "", snippet: "", desktop_editor: false })
+
+                        Repeater {
+                            model: scPage.desktop ? scPage.desktop.missing : []
+                            Label {
+                                required property string modelData
+                                text: modelData
+                                color: theme.caution
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                                Layout.bottomMargin: 6
+                            }
+                        }
+
                         // Windows: Looting Glass registers the hotkeys itself, so they're typed here
                         // and saved with the other settings.
                         FormPage {
-                            anchors.fill: parent
                             visible: win.ownShortcuts
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
                             Repeater {
                                 id: shortcutRows
                                 model: win.ownShortcuts ? win.shortcutFields : []
@@ -433,42 +478,33 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            Item { visible: win.ownShortcuts }
+                            Item {}
                             Label {
-                                visible: win.ownShortcuts
-                                text: "Examples: Ctrl+D, Ctrl+Shift+F7, Alt+W. Leave empty to unassign."
-                                opacity: 0.7
+                                text: scPage.bindHelp.text
+                                color: theme.secondaryText
                                 wrapMode: Text.Wrap
                                 Layout.preferredWidth: 200
                             }
                         }
 
-                        // Linux: the desktop owns global shortcuts. On KDE they're edited right here
-                        // (kglobalaccel, applied at once); Hyprland binds them in hyprland.conf.
+                        // Linux: the desktop owns global shortcuts. The shortcuts provider says how
+                        // they're bound: edited right here (KDE), in the desktop's own editor, or as
+                        // lines in the window manager's config.
                         ColumnLayout {
-                            id: scPage
-                            anchors.fill: parent
                             visible: !win.ownShortcuts
                             spacing: 4
-                            readonly property var sc: {
-                                try { return Backend.shortcuts ? JSON.parse(Backend.shortcuts) : null } catch (e) { return null }
-                            }
-                            readonly property string mode: sc ? sc.mode : ""
-                            readonly property var rows: sc ? sc.rows : []
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
 
                             Label {
-                                text: scPage.mode === "kde"
-                                    ? "Click a shortcut and press the keys you want (Esc cancels, Backspace clears). Save applies them; they're the same shortcuts as in System Settings."
-                                    : scPage.mode === "hyprland"
-                                    ? "Hyprland binds global shortcuts in hyprland.conf. Add a line for each one you want, with your own keys:"
-                                    : "Your desktop manages these shortcuts."
+                                text: scPage.bindHelp.text
                                 wrapMode: Text.Wrap
-                                opacity: 0.75
+                                color: theme.secondaryText
                                 Layout.fillWidth: true
                                 Layout.bottomMargin: 6
                             }
                             Repeater {
-                                model: scPage.mode === "hyprland" ? [] : scPage.rows
+                                model: scPage.bindHelp.snippet === "" ? scPage.rows : []
                                 ColumnLayout {
                                     id: scRow
                                     required property var modelData
@@ -485,13 +521,13 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                         }
                                         KeyButton {
-                                            visible: scPage.mode === "kde"
+                                            visible: scPage.editableHere
                                             shortcutId: scRow.modelData.id
                                             keys: scRow.keys
                                             changed: scRow.pending !== undefined && scRow.pending.keys !== scRow.modelData.keys
                                         }
                                         ToolButton {
-                                            visible: scPage.mode === "kde"
+                                            visible: scPage.editableHere
                                             enabled: scRow.keys !== ""
                                             opacity: enabled ? 1 : 0
                                             icon.name: "edit-clear"
@@ -501,15 +537,15 @@ ApplicationWindow {
                                             onClicked: win.stageShortcut(scRow.modelData.id, 0, "", "")
                                         }
                                         Label {
-                                            visible: scPage.mode !== "kde"
+                                            visible: !scPage.editableHere
                                             text: scRow.modelData.keys || "unassigned"
-                                            opacity: scRow.modelData.keys ? 1 : 0.5
+                                            color: scRow.modelData.keys ? win.palette.windowText : theme.faintText
                                         }
                                     }
                                     Label {
                                         visible: scRow.pending !== undefined && scRow.pending.conflict !== ""
                                         text: scRow.pending ? scRow.pending.keys + " is used by " + scRow.pending.conflict + ". Save moves it here." : ""
-                                        color: "#e0b84a"
+                                        color: theme.caution
                                         font.pointSize: 8
                                         wrapMode: Text.Wrap
                                         Layout.fillWidth: true
@@ -517,32 +553,38 @@ ApplicationWindow {
                                 }
                             }
                             TextArea {
-                                visible: scPage.mode === "hyprland"
+                                visible: text !== ""
                                 readOnly: true
                                 selectByMouse: true
                                 font.family: "monospace"
                                 wrapMode: TextEdit.NoWrap
                                 Layout.fillWidth: true
-                                // Price check gets its usual Ctrl+D; the rest a placeholder key to replace.
-                                text: scPage.rows.map(r => "bind = " + (r.id === "price-check" ? "CTRL, D" : ", KEY")
-                                    + ", global, dev.lootingglass.LootingGlass:" + r.id + "   # " + r.description).join("\n")
+                                text: scPage.bindHelp.snippet
                             }
                             Label {
                                 visible: text !== ""
                                 text: Backend.shortcutError || (scPage.sc ? scPage.sc.error : "")
-                                color: "#e06c6c"
+                                color: theme.danger
                                 wrapMode: Text.Wrap
                                 Layout.fillWidth: true
                                 Layout.topMargin: 6
                             }
                             Button {
-                                visible: scPage.mode === "portal"
+                                visible: scPage.bindHelp.desktop_editor
                                 text: "Change shortcuts…"
                                 icon.name: "input-keyboard"
                                 onClicked: Backend.configureShortcuts()
                                 Layout.topMargin: 6
                             }
                             Item { Layout.fillHeight: true }
+                        }
+                        Label {
+                            visible: text !== ""
+                            text: scPage.desktop ? scPage.desktop.summary : ""
+                            color: theme.secondaryText
+                            font.pointSize: 8
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
                         }
                     }
 
@@ -552,7 +594,7 @@ ApplicationWindow {
                         Label {
                             text: "The map check hotkey colours these mods on Path of Exile maps. Mark them from the overlay by clicking a mod, or paste a mod line here."
                             wrapMode: Text.Wrap
-                            opacity: 0.7
+                            color: theme.secondaryText
                             Layout.fillWidth: true
                         }
                         RowLayout {
@@ -594,7 +636,7 @@ ApplicationWindow {
                                             text: modelData[1] === "deadly" ? "DEADLY" : "ANNOYING"
                                             font.pointSize: 8
                                             font.bold: true
-                                            color: modelData[1] === "deadly" ? "#e06c6c" : "#e0b84a"
+                                            color: modelData[1] === "deadly" ? theme.danger : theme.caution
                                             Layout.preferredWidth: 70
                                         }
                                         Label { text: modelData[0]; elide: Text.ElideRight; Layout.fillWidth: true }
@@ -611,7 +653,7 @@ ApplicationWindow {
                                 Label {
                                     visible: { const m = win.mapMods(); return !m || m.deadly.length + m.annoying.length === 0 }
                                     text: "No marked mods yet."
-                                    opacity: 0.6
+                                    color: theme.faintText
                                 }
                             }
                         }
@@ -620,7 +662,7 @@ ApplicationWindow {
                     ColumnLayout {
                         spacing: 8
                         Label { text: "Looting Glass"; font.pointSize: Qt.application.font.pointSize * 1.6 }
-                        Label { text: "Version " + Backend.version; opacity: 0.7 }
+                        Label { text: "Version " + Backend.version; color: theme.secondaryText }
 
                         // Update notice: release notes and, where this copy can update itself, Install.
                         Frame {
@@ -652,27 +694,27 @@ ApplicationWindow {
                                     text: Backend.updateMode === "package"
                                         ? "Update it with your package manager."
                                         : "Download it from the release page."
-                                    opacity: 0.7
+                                    color: theme.secondaryText
                                 }
                                 RowLayout {
                                     Button {
                                         visible: Backend.updateMode === "install" && !Backend.updateReady
                                         enabled: !Backend.updateBusy
                                         text: "Install update"
-                                        icon.name: Qt.platform.os === "linux" ? "system-software-update" : ""
+                                        icon.name: theme.desktopIcons ? "system-software-update" : ""
                                         highlighted: true
                                         onClicked: Backend.installUpdate()
                                     }
                                     Button {
                                         visible: Backend.updateReady
                                         text: "Restart now"
-                                        icon.name: Qt.platform.os === "linux" ? "view-refresh" : ""
+                                        icon.name: theme.desktopIcons ? "view-refresh" : ""
                                         highlighted: true
                                         onClicked: Backend.restartApp()
                                     }
                                     Button {
                                         text: "Release page"
-                                        icon.name: Qt.platform.os === "linux" ? "internet-services" : ""
+                                        icon.name: theme.desktopIcons ? "internet-services" : ""
                                         onClicked: Qt.openUrlExternally(Backend.updateUrl)
                                     }
                                 }
@@ -693,7 +735,7 @@ ApplicationWindow {
                             Label {
                                 text: Backend.updateStatus !== "" ? Backend.updateStatus
                                     : Backend.lastChecked !== "" ? "Last checked " + Backend.lastChecked : ""
-                                opacity: 0.7
+                                color: theme.secondaryText
                                 wrapMode: Text.Wrap
                                 Layout.fillWidth: true
                             }
@@ -705,14 +747,14 @@ ApplicationWindow {
                         }
                         Label {
                             text: "Looting Glass is a fan-made tool, not affiliated with or endorsed by Grinding Gear Games. Licensed under GPL-3.0-or-later."
-                            opacity: 0.7
+                            color: theme.secondaryText
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
                         }
                         Label {
                             visible: Backend.snapshotDir === ""
                             text: "Config file: " + Backend.configPath()
-                            opacity: 0.7
+                            color: theme.secondaryText
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true
                         }
@@ -726,9 +768,9 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.margins: 8
-                Label { id: saveStatus; opacity: 0.8; Layout.fillWidth: true }
-                Button { text: "Save"; icon.name: Qt.platform.os === "linux" ? "document-save" : ""; highlighted: true; onClicked: win.save() }
-                Button { text: "Close"; icon.name: Qt.platform.os === "linux" ? "dialog-close" : ""; onClicked: win.close() }
+                Label { id: saveStatus; color: theme.secondaryText; Layout.fillWidth: true }
+                Button { text: "Save"; icon.name: theme.desktopIcons ? "document-save" : ""; highlighted: true; onClicked: win.save() }
+                Button { text: "Close"; icon.name: theme.desktopIcons ? "dialog-close" : ""; onClicked: win.close() }
             }
         }
     }
